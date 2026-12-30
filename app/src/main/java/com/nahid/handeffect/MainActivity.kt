@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -57,6 +58,15 @@ class MainActivity : ComponentActivity() {
     private var meterWindowStart = SystemClock.uptimeMillis()
     private var latencyEma = 0.0
 
+    private val cameraPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) {
+                startPipeline()
+            } else {
+                Toast.makeText(this, "ক্যামেরার অনুমতি ছাড়া এফেক্ট চলবে না", Toast.LENGTH_LONG).show()
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -67,20 +77,7 @@ class MainActivity : ComponentActivity() {
         ) {
             startPipeline()
         } else {
-            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
-        }
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_CAMERA &&
-            grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
-        ) {
-            startPipeline()
-        } else if (requestCode == REQ_CAMERA) {
-            Toast.makeText(this, "ক্যামেরার অনুমতি ছাড়া এফেক্ট চলবে না", Toast.LENGTH_LONG).show()
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
 
