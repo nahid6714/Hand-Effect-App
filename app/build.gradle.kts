@@ -25,7 +25,24 @@ val downloadHandModel by tasks.registering {
         check(outFile.length() > 1_000_000L) { "hand_landmarker.task download failed" }
     }
 }
-tasks.named("preBuild") { dependsOn(downloadHandModel) }
+val downloadFaceModel by tasks.registering {
+    val outFile = File(handModelDir, "face_landmarker.task")
+    outputs.file(outFile)
+    doLast {
+        if (!outFile.exists() || outFile.length() < 1_000_000L) {
+            handModelDir.mkdirs()
+            val url = URL(
+                "https://storage.googleapis.com/mediapipe-models/face_landmarker/" +
+                    "face_landmarker/float16/1/face_landmarker.task"
+            )
+            url.openStream().use { input ->
+                outFile.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+        check(outFile.length() > 1_000_000L) { "face_landmarker.task download failed" }
+    }
+}
+tasks.named("preBuild") { dependsOn(downloadHandModel, downloadFaceModel) }
 
 // Release signing comes from CI secrets (env vars). Without them the release
 // build falls back to the debug key so local/CI builds still succeed.
@@ -40,8 +57,8 @@ android {
         applicationId = "com.nahid.handeffect"
         minSdk = 28
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     if (hasReleaseKey) {

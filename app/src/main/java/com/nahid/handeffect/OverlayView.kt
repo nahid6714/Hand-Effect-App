@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PointF
+import android.graphics.RectF
 import android.os.SystemClock
 import android.view.View
 import kotlin.math.abs
@@ -14,7 +15,12 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-enum class EffectMode { XRAY, DRAW, GUITAR }
+enum class EffectMode { XRAY, DRAW, GUITAR, MASK }
+
+enum class MaskStyle(val label: String) {
+    SUPERHERO("সুপারহিরো"), CAT("বিড়াল"), SKULL("কঙ্কাল"),
+    ROBOT("রোবট"), JOKER("জোকার"), SUNGLASSES("সানগ্লাস+দাড়ি")
+}
 
 /**
  * Draws the hand effects over the camera preview and owns the interaction
@@ -33,6 +39,17 @@ class OverlayView(context: Context) : View(context) {
         }
 
     var mirrorX: Boolean = true
+    var maskStyle: MaskStyle = MaskStyle.SUPERHERO
+        set(value) { field = value; invalidate() }
+    private var face: FloatArray? = null
+
+    fun updateFace(raw: FloatArray?) {
+        val old = face
+        face = if (raw != null && old != null && old.size == raw.size) {
+            FloatArray(raw.size) { j -> old[j] + 0.6f * (raw[j] - old[j]) }
+        } else raw
+        invalidate()
+    }
     var imageWidth: Int = 480
     var imageHeight: Int = 640
 
@@ -125,7 +142,7 @@ class OverlayView(context: Context) : View(context) {
         when (mode) {
             EffectMode.DRAW -> handleDrawMode()
             EffectMode.GUITAR -> handleGuitarMode()
-            EffectMode.XRAY -> Unit
+            EffectMode.XRAY, EffectMode.MASK -> Unit
         }
         invalidate()
     }
@@ -267,6 +284,7 @@ class OverlayView(context: Context) : View(context) {
             EffectMode.XRAY -> drawXray(canvas)
             EffectMode.DRAW -> drawDrawMode(canvas)
             EffectMode.GUITAR -> drawGuitar(canvas)
+            EffectMode.MASK -> drawMask(canvas)
         }
     }
 
@@ -366,6 +384,133 @@ class OverlayView(context: Context) : View(context) {
             canvas.drawCircle(a.x, a.y, 10f, jointPaint)
             canvas.drawCircle(b.x, b.y, 10f, jointPaint)
         }
+    }
+
+
+    // ---------- face masks ----------
+    // Local mask space: origin between the eyes, unit = half face width.
+    private fun drawMask(canvas: Canvas) {
+        val f = face ?: return
+        if (f.size < 468 * 2) return
+        fun fp(i: Int) = PointF(mapX(f[i * 2]), mapY(f[i * 2 + 1]))
+        val leftEye = fp(33); val rightEye = fp(263)
+        val forehead = fp(10); val chin = fp(152)
+        val cx = (leftEye.x + rightEye.x) / 2f
+        val cy = (leftEye.y + rightEye.y) / 2f
+        val eyeDist = hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y)
+        if (eyeDist < 10f) return
+        val unit = eyeDist * 0.95f
+        val angle = Math.toDegrees(
+            kotlin.math.atan2((rightEye.y - leftEye.y).toDouble(), (rightEye.x - leftEye.x).toDouble())
+        ).toFloat()
+        val faceH = hypot(chin.x - forehead.x, chin.y - forehead.y)
+        canvas.save()
+        canvas.translate(cx, cy)
+        canvas.rotate(angle)
+        canvas.scale(unit, unit)
+        val lw = 0.045f
+        fun fill(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.FILL }
+        fun stroke(color: Int, w: Float = lw) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color; style = Paint.Style.STROKE; strokeWidth = w; strokeCap = Paint.Cap.ROUND
+        }
+        val eyeY = 0f; val eyeX = 0.52f
+        val mouthY = (faceH / unit) * 0.42f
+        when (maskStyle) {
+            MaskStyle.SUPERHERO -> {
+                val path = Path().apply {
+                    moveTo(-1.05f, -0.55f); quadTo(0f, -0.95f, 1.05f, -0.55f)
+                    quadTo(1.0f, 0.25f, 0.55f, 0.38f); quadTo(0f, 0.05f, -0.55f, 0.38f)
+                    quadTo(-1.0f, 0.25f, -1.05f, -0.55f); close()
+                }
+                canvas.drawPath(path, fill(Color.rgb(20, 40, 160)))
+                canvas.drawPath(path, stroke(Color.rgb(255, 210, 0), 0.06f))
+                for (sx in floatArrayOf(-eyeX, eyeX)) {
+                    canvas.drawOval(RectF(sx - 0.30f, eyeY - 0.17f, sx + 0.30f, eyeY + 0.17f), fill(Color.WHITE))
+                }
+            }
+            MaskStyle.CAT -> {
+                for (sx in floatArrayOf(-0.75f, 0.75f)) {
+                    val ear = Path().apply {
+                        moveTo(sx - 0.34f, -0.95f); lineTo(sx, -1.75f); lineTo(sx + 0.34f, -0.95f); close()
+                    }
+                    canvas.drawPath(ear, fill(Color.rgb(40, 40, 48)))
+                    val inner = Path().apply {
+                        moveTo(sx - 0.17f, -1.05f); lineTo(sx, -1.5f); lineTo(sx + 0.17f, -1.05f); close()
+                    }
+                    canvas.drawPath(inner, fill(Color.rgb(255, 140, 180)))
+                }
+                canvas.drawOval(RectF(-1.02f, -1.05f, 1.02f, mouthY + 0.55f), fill(Color.argb(215, 40, 40, 48)))
+                for (sx in floatArrayOf(-eyeX, eyeX)) {
+                    canvas.drawOval(RectF(sx - 0.24f, eyeY - 0.15f, sx + 0.24f, eyeY + 0.15f), fill(Color.rgb(120, 255, 140)))
+                    canvas.drawOval(RectF(sx - 0.05f, eyeY - 0.14f, sx + 0.05f, eyeY + 0.14f), fill(Color.BLACK))
+                }
+                canvas.drawCircle(0f, mouthY - 0.28f, 0.11f, fill(Color.rgb(255, 120, 170)))
+                for (side in floatArrayOf(-1f, 1f)) for (i in 0..2) {
+                    canvas.drawLine(side * 0.25f, mouthY - 0.3f + i * 0.12f,
+                        side * 1.25f, mouthY - 0.45f + i * 0.18f, stroke(Color.WHITE, 0.03f))
+                }
+            }
+            MaskStyle.SKULL -> {
+                canvas.drawOval(RectF(-1.0f, -1.15f, 1.0f, mouthY + 0.6f), fill(Color.argb(235, 240, 238, 225)))
+                for (sx in floatArrayOf(-eyeX, eyeX)) {
+                    canvas.drawOval(RectF(sx - 0.30f, eyeY - 0.28f, sx + 0.30f, eyeY + 0.28f), fill(Color.BLACK))
+                }
+                val nose = Path().apply { moveTo(0f, mouthY - 0.55f); lineTo(-0.16f, mouthY - 0.15f); lineTo(0.16f, mouthY - 0.15f); close() }
+                canvas.drawPath(nose, fill(Color.BLACK))
+                for (i in -3..3) {
+                    canvas.drawLine(i * 0.16f, mouthY + 0.05f, i * 0.16f, mouthY + 0.5f, stroke(Color.BLACK, 0.035f))
+                }
+                canvas.drawLine(-0.55f, mouthY + 0.05f, 0.55f, mouthY + 0.05f, stroke(Color.BLACK, 0.035f))
+                canvas.drawLine(-0.55f, mouthY + 0.5f, 0.55f, mouthY + 0.5f, stroke(Color.BLACK, 0.035f))
+            }
+            MaskStyle.ROBOT -> {
+                canvas.drawRoundRect(RectF(-1.02f, -1.2f, 1.02f, mouthY + 0.62f), 0.22f, 0.22f, fill(Color.argb(235, 150, 165, 180)))
+                canvas.drawRoundRect(RectF(-1.02f, -1.2f, 1.02f, mouthY + 0.62f), 0.22f, 0.22f, stroke(Color.rgb(70, 85, 100), 0.05f))
+                canvas.drawLine(0f, -1.2f, 0f, -1.7f, stroke(Color.rgb(70, 85, 100), 0.06f))
+                canvas.drawCircle(0f, -1.82f, 0.13f, fill(Color.rgb(255, 60, 60)))
+                for (sx in floatArrayOf(-eyeX, eyeX)) {
+                    canvas.drawRoundRect(RectF(sx - 0.3f, eyeY - 0.2f, sx + 0.3f, eyeY + 0.2f), 0.08f, 0.08f, fill(Color.rgb(20, 30, 40)))
+                    canvas.drawCircle(sx, eyeY, 0.11f, fill(Color.rgb(0, 230, 255)))
+                }
+                for (i in 0..4) {
+                    canvas.drawLine(-0.45f + i * 0.225f, mouthY, -0.45f + i * 0.225f, mouthY + 0.42f, stroke(Color.rgb(70, 85, 100), 0.05f))
+                }
+                canvas.drawRoundRect(RectF(-0.55f, mouthY - 0.08f, 0.55f, mouthY + 0.5f), 0.06f, 0.06f, stroke(Color.rgb(70, 85, 100), 0.04f))
+            }
+            MaskStyle.JOKER -> {
+                canvas.drawOval(RectF(-1.0f, -1.15f, 1.0f, mouthY + 0.62f), fill(Color.argb(225, 250, 248, 245)))
+                for (sx in floatArrayOf(-eyeX, eyeX)) {
+                    canvas.drawOval(RectF(sx - 0.3f, eyeY - 0.34f, sx + 0.3f, eyeY + 0.34f), fill(Color.argb(200, 40, 40, 60)))
+                    canvas.drawOval(RectF(sx - 0.2f, eyeY - 0.12f, sx + 0.2f, eyeY + 0.12f), fill(Color.WHITE))
+                }
+                canvas.drawCircle(0f, mouthY - 0.35f, 0.17f, fill(Color.rgb(220, 30, 40)))
+                val smile = Path().apply {
+                    moveTo(-0.75f, mouthY - 0.05f); quadTo(0f, mouthY + 0.75f, 0.75f, mouthY - 0.05f)
+                    quadTo(0f, mouthY + 0.25f, -0.75f, mouthY - 0.05f); close()
+                }
+                canvas.drawPath(smile, fill(Color.rgb(220, 30, 40)))
+                for (sx in floatArrayOf(-0.8f, 0.8f)) {
+                    canvas.drawCircle(sx, -1.05f, 0.34f, fill(Color.rgb(30, 160, 80)))
+                }
+                canvas.drawCircle(0f, -1.3f, 0.38f, fill(Color.rgb(30, 160, 80)))
+            }
+            MaskStyle.SUNGLASSES -> {
+                for (sx in floatArrayOf(-eyeX, eyeX)) {
+                    canvas.drawRoundRect(RectF(sx - 0.42f, eyeY - 0.26f, sx + 0.42f, eyeY + 0.26f), 0.12f, 0.12f, fill(Color.BLACK))
+                    canvas.drawLine(sx - 0.3f, eyeY + 0.12f, sx + 0.05f, eyeY - 0.16f, stroke(Color.argb(170, 255, 255, 255), 0.07f))
+                }
+                canvas.drawLine(-0.14f, eyeY - 0.1f, 0.14f, eyeY - 0.1f, stroke(Color.BLACK, 0.08f))
+                val beard = Path().apply {
+                    moveTo(-0.95f, mouthY - 0.35f); quadTo(-0.9f, mouthY + 0.95f, 0f, mouthY + 1.05f)
+                    quadTo(0.9f, mouthY + 0.95f, 0.95f, mouthY - 0.35f)
+                    quadTo(0.45f, mouthY + 0.05f, 0f, mouthY - 0.02f)
+                    quadTo(-0.45f, mouthY + 0.05f, -0.95f, mouthY - 0.35f); close()
+                }
+                canvas.drawPath(beard, fill(Color.argb(240, 45, 32, 24)))
+                canvas.drawOval(RectF(-0.28f, mouthY - 0.05f, 0.28f, mouthY + 0.22f), fill(Color.rgb(190, 90, 90)))
+            }
+        }
+        canvas.restore()
     }
 
     companion object {

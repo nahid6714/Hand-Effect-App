@@ -32,6 +32,8 @@ import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarkerResult
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarker
+import com.google.mediapipe.tasks.vision.facelandmarker.FaceLandmarkerResult
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -47,6 +49,8 @@ class MainActivity : ComponentActivity() {
 
     private var cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var handLandmarker: HandLandmarker? = null
+    private var faceLandmarker: FaceLandmarker? = null
+    @Volatile private var maskModeActive = false
     private var usingGpu = true
     private var lensFacing = CameraSelector.LENS_FACING_FRONT
 
@@ -85,6 +89,7 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         cameraExecutor.shutdown()
         handLandmarker?.close()
+        faceLandmarker?.close()
     }
 
     // ---------- UI ----------
@@ -164,6 +169,7 @@ class MainActivity : ComponentActivity() {
         addModeButton(modeRow, EffectMode.XRAY, "এক্স-রে হাত")
         addModeButton(modeRow, EffectMode.DRAW, "লাইন আঁকো")
         addModeButton(modeRow, EffectMode.GUITAR, "গিটার তার")
+        addModeButton(modeRow, EffectMode.MASK, "মাস্ক")
         bottom.addView(modeRow)
 
         val actionRow = LinearLayout(this).apply {
@@ -182,6 +188,13 @@ class MainActivity : ComponentActivity() {
             startCamera()
         })
         actionRow.addView(actionButton("লাইন মুছো") { overlay.clearStrings() })
+        actionRow.addView(actionButton("মাস্ক বদলাও") {
+            val styles = MaskStyle.values()
+            val next = styles[(overlay.maskStyle.ordinal + 1) % styles.size]
+            overlay.maskStyle = next
+            if (overlay.mode != EffectMode.MASK) setMode(EffectMode.MASK)
+            hintText.text = "মাস্ক: ${next.label} — মুখ দেখালেই বসবে"
+        })
         bottom.addView(actionRow)
         root.addView(bottom)
 
@@ -225,6 +238,8 @@ class MainActivity : ComponentActivity() {
 
     private fun setMode(mode: EffectMode) {
         overlay.mode = mode
+        maskModeActive = mode == EffectMode.MASK
+        if (maskModeActive) ensureFaceLandmarker()
         for ((m, button) in modeButtons) {
             button.background = pillBackground(
                 if (m == mode) Color.rgb(214, 51, 132) else Color.argb(170, 30, 40, 56)
@@ -234,6 +249,7 @@ class MainActivity : ComponentActivity() {
             EffectMode.XRAY -> "হাত তুললেই এক্স-রে স্ক্যান বক্স আসবে"
             EffectMode.DRAW -> "বুড়ো আঙুল-তর্জনী জোড়া লাগিয়ে লাইন আঁকো, ছাড়লেই তার — অন্য হাত ছুঁলে বাজবে"
             EffectMode.GUITAR -> "দুই হাতের আঙুলের মাঝে তার — আঙুল দ্রুত নাড়ালেই বাজবে"
+            EffectMode.MASK -> "মাস্ক: ${overlay.maskStyle.label} — মুখ দেখালেই বসবে, বদলাতে মাস্ক বদলাও চাপো"
         }
     }
 
@@ -291,6 +307,67 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun ensureFaceLandmarker() {
+        if (faceLandmarker != null) return
+        cameraExecutor.execute {
+            if (faceLandmarker == null) {
+                faceLandmarker = createFaceLandmarker(Delegate.GPU)
+                    ?: createFaceLandmarker(Delegate.CPU)
+            }
+        }
+    }
+
+    private fun createFaceLandmarker(delegate: Delegate): FaceLandmarker? {
+        return try {
+            val baseOptions = BaseOptions.builder()
+                .setModelAssetPath("face_landmarker.task")
+                .setDelegate(delegate)
+                .build()
+            val options = FaceLandmarker.FaceLandmarkerOptions.builder()
+                .setBaseOptions(baseOptions)
+                .setRunningMode(RunningMode.LIVE_STREAM)
+                .setNumFaces(1)
+                .setMinFaceDetectionConfidence(0.5f)
+                .setMinFacePresenceConfidence(0.5f)
+                .setMinTrackingConfidence(0.5f)
+                .setResultListener { result, _ -> onFaceResult(result) }
+                .setErrorListener { }
+                .build()
+            FaceLandmarker.createFromOptions(this, options)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun onFaceResult(result: FaceLandmarkerResult) {
+        val now = SystemClock.uptimeMillis()
+        val latency = (now - result.timestampMs()).coerceAtLeast(0)
+        latencyEma = if (latencyEma == 0.0) latency.toDouble()
+        else latencyEma * 0.85 + latency * 0.15
+        resultCount++
+        val windowMs = now - meterWindowStart
+        var fpsText: String? = null
+        if (windowMs >= 500) {
+            val fps = resultCount * 1000.0 / windowMs
+            fpsText = "FPS ${fps.toInt()} · লেটেন্সি ${latencyEma.toInt()}ms" +
+                if (usingGpu) " · GPU" else " · CPU"
+            resultCount = 0
+            meterWindowStart = now
+        }
+        val face = result.faceLandmarks().firstOrNull()?.let { landmarks ->
+            val arr = FloatArray(landmarks.size * 2)
+            landmarks.forEachIndexed { i, lm ->
+                arr[i * 2] = lm.x()
+                arr[i * 2 + 1] = lm.y()
+            }
+            arr
+        }
+        runOnUiThread {
+            overlay.updateFace(face)
+            if (fpsText != null) meterText.text = fpsText
+        }
+    }
+
     private fun startCamera() {
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
@@ -321,7 +398,11 @@ class MainActivity : ComponentActivity() {
 
     private fun analyze(proxy: ImageProxy) {
         try {
-            val landmarker = handLandmarker ?: return
+            val useFace = maskModeActive
+            val handLm = handLandmarker
+            val faceLm = faceLandmarker
+            if (useFace && faceLm == null) return
+            if (!useFace && handLm == null) return
             // One frame in flight at a time; anything newer replaces it via
             // STRATEGY_KEEP_ONLY_LATEST instead of queueing behind it.
             if (!frameInFlight.compareAndSet(false, true)) return
@@ -341,7 +422,8 @@ class MainActivity : ComponentActivity() {
                 if (ts <= prev) ts = prev + 1
                 lastTimestamp.set(ts)
                 val mpImage = BitmapImageBuilder(bitmap).build()
-                landmarker.detectAsync(mpImage, ts)
+                if (useFace) faceLm!!.detectAsync(mpImage, ts)
+                else handLm!!.detectAsync(mpImage, ts)
             } finally {
                 frameInFlight.set(false)
             }
