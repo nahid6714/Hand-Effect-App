@@ -556,7 +556,7 @@ class ArDrawActivity : ComponentActivity(), GLSurfaceView.Renderer {
         val world = camPose.transformPoint(floatArrayOf(dx, dy, dz))
         val pose = Pose(world, camPose.rotationQuaternion)
         val anchor = try {
-            frame.createAnchor(pose)
+            session?.createAnchor(pose)
         } catch (_: Exception) {
             null
         }
