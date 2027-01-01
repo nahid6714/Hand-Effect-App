@@ -57,8 +57,8 @@ android {
         applicationId = "com.nahid.handeffect"
         minSdk = 28
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     if (hasReleaseKey) {
@@ -120,4 +120,8 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraX")
 
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
+
+    // ARCore (Google Play Services for AR) for world-anchored AR drawing.
+    // Pinned to a version that builds with compileSdk 35 / AGP 8.5.
+    implementation("com.google.ar:core:1.45.0")
 }

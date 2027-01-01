@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
@@ -17,7 +18,18 @@ object PluckSynth {
     private const val DURATION_SEC = 1.4
     private val cache = ConcurrentHashMap<Int, ShortArray>()
 
+    // Rendering a note + building an AudioTrack used to run on the UI
+    // thread (first pluck of each pitch = a visible hitch). Now it runs
+    // on one background thread.
+    private val audioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "pluck-synth").apply { isDaemon = true }
+    }
+
     fun pluck(freqHz: Double, velocity: Float = 0.9f) {
+        audioExecutor.execute { pluckNow(freqHz, velocity) }
+    }
+
+    private fun pluckNow(freqHz: Double, velocity: Float) {
         val key = freqHz.roundToInt()
         val samples = cache.getOrPut(key) { render(freqHz) }
         val track = AudioTrack.Builder()

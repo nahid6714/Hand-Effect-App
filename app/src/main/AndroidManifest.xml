@@ -9,6 +9,12 @@
         android:name="android.hardware.camera.any"
         android:required="true" />
 
+    <!-- AR is optional: phones without ARCore still install and run the
+         other modes; only the AR drawing screen reports it cannot run. -->
+    <uses-feature
+        android:name="android.hardware.camera.ar"
+        android:required="false" />
+
     <application
         android:allowBackup="true"
         android:icon="@drawable/ic_launcher"
@@ -26,6 +32,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ArDrawActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
+        <meta-data
+            android:name="com.google.ar.core"
+            android:value="optional" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

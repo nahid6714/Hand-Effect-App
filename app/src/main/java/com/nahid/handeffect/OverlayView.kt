@@ -45,9 +45,15 @@ class OverlayView(context: Context) : View(context) {
 
     fun updateFace(raw: FloatArray?) {
         val old = face
-        face = if (raw != null && old != null && old.size == raw.size) {
-            FloatArray(raw.size) { j -> old[j] + 0.6f * (raw[j] - old[j]) }
-        } else raw
+        if (raw == null) {
+            face = null
+        } else if (old != null && old.size == raw.size) {
+            // In place into our own array: raw is a reused buffer owned by
+            // the caller, and allocating 936 floats per result fed the GC.
+            for (j in raw.indices) old[j] += 0.6f * (raw[j] - old[j])
+        } else {
+            face = raw.copyOf()
+        }
         invalidate()
     }
     var imageWidth: Int = 480
@@ -112,6 +118,13 @@ class OverlayView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
         style = Paint.Style.STROKE
     }
+    private val reusablePath = Path()
+    private val scanFillPaint = Paint().apply { color = Color.argb(46, 10, 30, 46) }
+    private val maskFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val maskStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private val stringGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.argb(80, 255, 214, 64)
         strokeWidth = 13f
@@ -131,13 +144,24 @@ class OverlayView(context: Context) : View(context) {
      * hand instead of trailing behind it.
      */
     fun updateHands(raw: List<FloatArray>) {
-        hands = if (raw.size == hands.size) {
-            raw.mapIndexed { i, hand ->
+        if (raw.size == hands.size) {
+            // Adaptive smoothing, in place: slow movement -> heavier
+            // smoothing (steady), fast movement -> almost no smoothing
+            // (no trailing behind the hand, which read as lag).
+            for (i in raw.indices) {
+                val hand = raw[i]
                 val old = hands[i]
-                FloatArray(hand.size) { j -> old[j] + 0.65f * (hand[j] - old[j]) }
+                if (old.size != hand.size) continue
+                var move = 0f
+                for (j in hand.indices step 2) {
+                    move += abs(hand[j] - old[j]) + abs(hand[j + 1] - old[j + 1])
+                }
+                val avgMove = move / (hand.size / 2)
+                val alpha = (0.45f + avgMove * 14f).coerceIn(0.45f, 0.95f)
+                for (j in hand.indices) old[j] += alpha * (hand[j] - old[j])
             }
         } else {
-            raw
+            hands = raw.map { it.copyOf() }
         }
         when (mode) {
             EffectMode.DRAW -> handleDrawMode()
@@ -148,19 +172,34 @@ class OverlayView(context: Context) : View(context) {
     }
 
     // ---------- coordinate mapping ----------
+    // Scale/offsets cached: mapX/mapY run hundreds of times per frame and
+    // used to recompute divisions on every single call.
+    private var cachedScale = 0f
+    private var cachedOffsetX = 0f
+    private var cachedOffsetY = 0f
+    private var cachedForW = -1
+    private var cachedForH = -1
+    private var cachedForImageW = -1
+    private var cachedForImageH = -1
+
+    private fun refreshMapping() {
+        if (cachedForW == width && cachedForH == height &&
+            cachedForImageW == imageWidth && cachedForImageH == imageHeight
+        ) return
+        cachedForW = width; cachedForH = height
+        cachedForImageW = imageWidth; cachedForImageH = imageHeight
+        cachedScale = max(width.toFloat() / imageWidth, height.toFloat() / imageHeight)
+        cachedOffsetX = (width - imageWidth * cachedScale) / 2f
+        cachedOffsetY = (height - imageHeight * cachedScale) / 2f
+    }
 
     private fun mapX(nx: Float): Float {
-        val scale = max(width.toFloat() / imageWidth, height.toFloat() / imageHeight)
-        val offsetX = (width - imageWidth * scale) / 2f
         val x = if (mirrorX) 1f - nx else nx
-        return offsetX + x * imageWidth * scale
+        return cachedOffsetX + x * imageWidth * cachedScale
     }
 
-    private fun mapY(ny: Float): Float {
-        val scale = max(width.toFloat() / imageWidth, height.toFloat() / imageHeight)
-        val offsetY = (height - imageHeight * scale) / 2f
-        return offsetY + ny * imageHeight * scale
-    }
+    private fun mapY(ny: Float): Float =
+        cachedOffsetY + ny * imageHeight * cachedScale
 
     private fun point(hand: FloatArray, landmark: Int): PointF =
         PointF(mapX(hand[landmark * 2]), mapY(hand[landmark * 2 + 1]))
@@ -280,12 +319,20 @@ class OverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
+        refreshMapping()
         when (mode) {
             EffectMode.XRAY -> drawXray(canvas)
             EffectMode.DRAW -> drawDrawMode(canvas)
             EffectMode.GUITAR -> drawGuitar(canvas)
             EffectMode.MASK -> drawMask(canvas)
         }
+        // Scan line / string vibration animate at display refresh, not only
+        // when a new tracking result lands (that made motion look steppy).
+        val now = SystemClock.uptimeMillis()
+        val animating = (mode == EffectMode.XRAY && hands.isNotEmpty()) ||
+            drawnStrings.any { it.vibrateUntilMs > now } ||
+            guitarVibrateUntil.any { it > now }
+        if (animating) postInvalidateOnAnimation()
     }
 
     private fun drawSkeleton(canvas: Canvas, hand: FloatArray, glow: Paint, bone: Paint) {
@@ -315,8 +362,7 @@ class OverlayView(context: Context) : View(context) {
             minX -= pad; minY -= pad; maxX += pad; maxY += pad
 
             // Translucent dark scan window
-            val fill = Paint().apply { color = Color.argb(46, 10, 30, 46) }
-            canvas.drawRect(minX, minY, maxX, maxY, fill)
+            canvas.drawRect(minX, minY, maxX, maxY, scanFillPaint)
 
             // Corner brackets
             val c = 44f
@@ -343,7 +389,8 @@ class OverlayView(context: Context) : View(context) {
         val now = SystemClock.uptimeMillis()
         val remaining = (vibrateUntilMs - now).coerceAtLeast(0)
         val amp = if (remaining > 0) 10f * (remaining / 500f) else 0f
-        val path = Path()
+        val path = reusablePath
+        path.reset()
         for ((i, p) in pts.withIndex()) {
             val t = i.toFloat() / (pts.size - 1)
             val wobble = amp * sin(t * Math.PI).toFloat() * sin(now / 28.0).toFloat()
@@ -370,7 +417,8 @@ class OverlayView(context: Context) : View(context) {
             val b = point(hands[1], tip)
             val remaining = (guitarVibrateUntil[si] - now).coerceAtLeast(0)
             val amp = if (remaining > 0) 16f * (remaining / 500f) else 0f
-            val path = Path()
+            val path = reusablePath
+            path.reset()
             val steps = 24
             for (i in 0..steps) {
                 val t = i.toFloat() / steps
@@ -409,9 +457,11 @@ class OverlayView(context: Context) : View(context) {
         canvas.rotate(angle)
         canvas.scale(unit, unit)
         val lw = 0.045f
-        fun fill(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; style = Paint.Style.FILL }
-        fun stroke(color: Int, w: Float = lw) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.color = color; style = Paint.Style.STROKE; strokeWidth = w; strokeCap = Paint.Cap.ROUND
+        // Reused paints: fill()/stroke() used to allocate a new Paint for
+        // every mask part, every frame.
+        fun fill(color: Int): Paint = maskFillPaint.apply { this.color = color }
+        fun stroke(color: Int, w: Float = lw): Paint = maskStrokePaint.apply {
+            this.color = color; strokeWidth = w
         }
         val eyeY = 0f; val eyeX = 0.52f
         val mouthY = (faceH / unit) * 0.42f

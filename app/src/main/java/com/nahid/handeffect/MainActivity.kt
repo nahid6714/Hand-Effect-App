@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.Matrix
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.SystemClock
@@ -17,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -27,6 +27,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.vision.core.ImageProcessingOptions
 import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.core.Delegate
 import com.google.mediapipe.tasks.vision.core.RunningMode
@@ -56,6 +57,12 @@ class MainActivity : ComponentActivity() {
 
     private val lastTimestamp = AtomicLong(0)
     private val frameInFlight = AtomicBoolean(false)
+
+    // Reused every frame (no per-frame bitmap/array allocation = less GC lag).
+    private var frameBitmap: Bitmap? = null
+    private var rowBuffer: ByteArray? = null
+    private val handArrays = arrayOf(FloatArray(21 * 2), FloatArray(21 * 2))
+    private var faceArray: FloatArray? = null
 
     // Meter state
     private var resultCount = 0
@@ -188,6 +195,9 @@ class MainActivity : ComponentActivity() {
             startCamera()
         })
         actionRow.addView(actionButton("লাইন মুছো") { overlay.clearStrings() })
+        actionRow.addView(actionButton("AR আঁকো") {
+            startActivity(Intent(this, ArDrawActivity::class.java))
+        })
         actionRow.addView(actionButton("মাস্ক বদলাও") {
             val styles = MaskStyle.values()
             val next = styles[(overlay.maskStyle.ordinal + 1) % styles.size]
@@ -283,6 +293,7 @@ class MainActivity : ComponentActivity() {
                 .setMinTrackingConfidence(0.5f)
                 .setResultListener { result, _ -> onResult(result) }
                 .setErrorListener { error ->
+                    frameInFlight.set(false)
                     // GPU delegate can fail at runtime on some devices:
                     // rebuild once on CPU instead of dying.
                     if (usingGpu) {
@@ -331,7 +342,7 @@ class MainActivity : ComponentActivity() {
                 .setMinFacePresenceConfidence(0.5f)
                 .setMinTrackingConfidence(0.5f)
                 .setResultListener { result, _ -> onFaceResult(result) }
-                .setErrorListener { }
+                .setErrorListener { frameInFlight.set(false) }
                 .build()
             FaceLandmarker.createFromOptions(this, options)
         } catch (_: Exception) {
@@ -340,6 +351,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun onFaceResult(result: FaceLandmarkerResult) {
+        frameInFlight.set(false)
         val now = SystemClock.uptimeMillis()
         val latency = (now - result.timestampMs()).coerceAtLeast(0)
         latencyEma = if (latencyEma == 0.0) latency.toDouble()
@@ -355,7 +367,11 @@ class MainActivity : ComponentActivity() {
             meterWindowStart = now
         }
         val face = result.faceLandmarks().firstOrNull()?.let { landmarks ->
-            val arr = FloatArray(landmarks.size * 2)
+            var arr = faceArray
+            if (arr == null || arr.size != landmarks.size * 2) {
+                arr = FloatArray(landmarks.size * 2)
+                faceArray = arr
+            }
             landmarks.forEachIndexed { i, lm ->
                 arr[i * 2] = lm.x()
                 arr[i * 2 + 1] = lm.y()
@@ -372,7 +388,11 @@ class MainActivity : ComponentActivity() {
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             val provider = providerFuture.get()
-            val preview = Preview.Builder().build().also {
+            // Cap preview at 720p: full-res preview + MediaPipe GPU work
+            // compete for the same GPU and that showed up as lag.
+            val preview = Preview.Builder()
+                .setTargetResolution(Size(1280, 720))
+                .build().also {
                 it.setSurfaceProvider(previewView.surfaceProvider)
             }
             // Small analysis frame + keep-only-latest: the analyzer never
@@ -403,28 +423,35 @@ class MainActivity : ComponentActivity() {
             val faceLm = faceLandmarker
             if (useFace && faceLm == null) return
             if (!useFace && handLm == null) return
-            // One frame in flight at a time; anything newer replaces it via
-            // STRATEGY_KEEP_ONLY_LATEST instead of queueing behind it.
+            // One frame in flight until its RESULT comes back. Before, the
+            // flag was released right after detectAsync(), so frames queued
+            // up inside MediaPipe and every result described an old frame —
+            // the main "laggy, trailing behind my hand" feeling.
             if (!frameInFlight.compareAndSet(false, true)) return
             try {
-                var bitmap = proxy.toBitmap()
+                val bitmap = copyProxyToReusableBitmap(proxy)
                 val rotation = proxy.imageInfo.rotationDegrees
-                if (rotation != 0) {
-                    val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-                    bitmap = Bitmap.createBitmap(
-                        bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true
-                    )
+                if (rotation == 90 || rotation == 270) {
+                    overlay.imageWidth = bitmap.height
+                    overlay.imageHeight = bitmap.width
+                } else {
+                    overlay.imageWidth = bitmap.width
+                    overlay.imageHeight = bitmap.height
                 }
-                overlay.imageWidth = bitmap.width
-                overlay.imageHeight = bitmap.height
                 var ts = SystemClock.uptimeMillis()
                 val prev = lastTimestamp.get()
                 if (ts <= prev) ts = prev + 1
                 lastTimestamp.set(ts)
+                // Rotation is handed to MediaPipe instead of rotating a
+                // copied bitmap ourselves (that was a full extra copy of
+                // every frame). Landmarks come back in rotated-image space.
                 val mpImage = BitmapImageBuilder(bitmap).build()
-                if (useFace) faceLm!!.detectAsync(mpImage, ts)
-                else handLm!!.detectAsync(mpImage, ts)
-            } finally {
+                val processing = ImageProcessingOptions.builder()
+                    .setRotationDegrees(rotation)
+                    .build()
+                if (useFace) faceLm!!.detectAsync(mpImage, processing, ts)
+                else handLm!!.detectAsync(mpImage, processing, ts)
+            } catch (_: Exception) {
                 frameInFlight.set(false)
             }
         } catch (_: Exception) {
@@ -434,7 +461,43 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Copies the RGBA_8888 analysis frame into one reused Bitmap.
+     * proxy.toBitmap() allocated a fresh bitmap every frame; together with
+     * the old rotate-copy that churned ~2 MB/frame through the GC.
+     */
+    private fun copyProxyToReusableBitmap(proxy: ImageProxy): Bitmap {
+        val plane = proxy.planes[0]
+        val width = proxy.width
+        val height = proxy.height
+        var bitmap = frameBitmap
+        if (bitmap == null || bitmap.width != width || bitmap.height != height) {
+            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            frameBitmap = bitmap
+        }
+        val buffer = plane.buffer
+        val rowStride = plane.rowStride
+        if (rowStride == width * 4) {
+            buffer.rewind()
+            bitmap.copyPixelsFromBuffer(buffer)
+        } else {
+            // Padded rows: copy row by row into a reused tight buffer.
+            var rows = rowBuffer
+            if (rows == null || rows.size < width * height * 4) {
+                rows = ByteArray(width * height * 4)
+                rowBuffer = rows
+            }
+            for (y in 0 until height) {
+                buffer.position(y * rowStride)
+                buffer.get(rows, y * width * 4, width * 4)
+            }
+            bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(rows))
+        }
+        return bitmap
+    }
+
     private fun onResult(result: HandLandmarkerResult) {
+        frameInFlight.set(false)
         val now = SystemClock.uptimeMillis()
         val latency = (now - result.timestampMs()).coerceAtLeast(0)
         latencyEma = if (latencyEma == 0.0) latency.toDouble()
@@ -451,13 +514,16 @@ class MainActivity : ComponentActivity() {
             meterWindowStart = now
         }
 
-        val hands = result.landmarks().map { landmarks ->
-            val arr = FloatArray(landmarks.size * 2)
+        val landmarksList = result.landmarks()
+        val hands = ArrayList<FloatArray>(landmarksList.size)
+        for ((hi, landmarks) in landmarksList.withIndex()) {
+            val arr = if (hi < handArrays.size) handArrays[hi]
+            else FloatArray(landmarks.size * 2)
             landmarks.forEachIndexed { i, lm ->
                 arr[i * 2] = lm.x()
                 arr[i * 2 + 1] = lm.y()
             }
-            arr
+            hands.add(arr)
         }
         runOnUiThread {
             overlay.updateHands(hands)
