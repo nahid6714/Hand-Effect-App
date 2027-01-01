@@ -398,7 +398,7 @@ class MainActivity : ComponentActivity() {
             // Small analysis frame + keep-only-latest: the analyzer never
             // builds a queue, so results always describe the newest frame.
             val analysis = ImageAnalysis.Builder()
-                .setTargetResolution(Size(640, 480))
+                .setTargetResolution(Size(1280, 720))
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                 .build()
