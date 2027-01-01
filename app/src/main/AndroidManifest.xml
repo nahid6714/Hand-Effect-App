@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -13,7 +14,8 @@
          other modes; only the AR drawing screen reports it cannot run. -->
     <uses-feature
         android:name="android.hardware.camera.ar"
-        android:required="false" />
+        android:required="false"
+        tools:replace="android:required" />
 
     <application
         android:allowBackup="true"
@@ -41,7 +43,8 @@
 
         <meta-data
             android:name="com.google.ar.core"
-            android:value="optional" />
+            android:value="optional"
+            tools:replace="android:value" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
