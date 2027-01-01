@@ -38,7 +38,7 @@ class OverlayView(context: Context) : View(context) {
             invalidate()
         }
 
-    var mirrorX: Boolean = true
+    var mirrorX: Boolean = false
     var maskStyle: MaskStyle = MaskStyle.SUPERHERO
         set(value) { field = value; invalidate() }
     private var face: FloatArray? = null

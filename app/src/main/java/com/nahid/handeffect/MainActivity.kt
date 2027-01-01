@@ -190,7 +190,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 CameraSelector.LENS_FACING_FRONT
             }
-            overlay.mirrorX = lensFacing == CameraSelector.LENS_FACING_FRONT
+            overlay.mirrorX = lensFacing != CameraSelector.LENS_FACING_FRONT
             overlay.clearStrings()
             startCamera()
         })
